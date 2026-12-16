@@ -13,6 +13,7 @@ search cost:
 
 The model request a line settled on lists the line's units and cost, so a
 charge no node can carry, or units the nodes do not add up to, stays visible.
+A container session is listed even unpriced, since nothing else shows it ran.
 """
 
 from collections.abc import Mapping, Sequence
@@ -57,7 +58,7 @@ def search_charges(
     shown = {
         span_id: charged
         for span_id, found in lines.items()
-        if span_id in attempts and (charged := tuple(line for line in found if line.cost > 0))
+        if span_id in attempts and (charged := tuple(line for line in found if line.cost > 0 or line.per == "session"))
     }
     # A request's gateway-run tools settle on one of its rows, whichever attempt ran them.
     by_request: dict[str, list[SearchChargeLine]] = {}
