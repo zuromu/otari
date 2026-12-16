@@ -156,15 +156,19 @@ def provider_web_searches_of(usage: CompletionUsage) -> int:
     return (server_tool_use.web_search_requests or 0) if server_tool_use is not None else 0
 
 
-def fold_code_sessions(usage: Any, containers: set[str]) -> None:
+def fold_code_sessions(usage: Any, containers: set[str] | frozenset[str]) -> None:
     # Private SDK model attributes survive model copies but are not serialized to the client.
     if usage is not None and containers:
-        usage._otari_code_sessions = len(containers)
+        usage._otari_code_containers = frozenset(containers)
+
+
+def folded_code_containers(usage: Any) -> frozenset[str]:
+    found = getattr(usage, "__dict__", {}).get("_otari_code_containers")
+    return found if isinstance(found, frozenset) else frozenset()
 
 
 def folded_code_sessions(usage: Any) -> int:
-    count = getattr(usage, "__dict__", {}).get("_otari_code_sessions")
-    return count if isinstance(count, int) else 0
+    return len(folded_code_containers(usage))
 
 
 def provider_code_executions_of(usage: CompletionUsage) -> int:

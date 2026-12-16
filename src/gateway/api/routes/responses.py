@@ -66,7 +66,7 @@ from gateway.api.routes._unavailable_files import report_unavailable_files
 from gateway.core.config import GatewayConfig
 from gateway.core.error_codes import ErrorKind
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage, folded_code_sessions
+from gateway.core.usage import GatewayUsage, fold_code_sessions, folded_code_containers
 from gateway.models.guardrails import RequestedGuardrails
 from gateway.models.mcp import MAX_MCP_SERVER_IDS, McpServerConfig
 from gateway.schemas.inference import SettledCost
@@ -99,6 +99,7 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    provider_code_container,
     provider_code_containers,
     provider_web_searches,
 )
@@ -231,12 +232,17 @@ def _usage_to_completion_usage(
 
 def _response_usage(response: Any) -> CompletionUsage | None:
     usage = getattr(response, "usage", None)
-    return _usage_to_completion_usage(
+    containers = folded_code_containers(usage) | provider_code_containers(response)
+    result = _usage_to_completion_usage(
         usage,
         service_tier=_served_tier(response),
         provider_searches=provider_web_searches(response),
-        provider_code=folded_code_sessions(usage) or len(provider_code_containers(response)),
+        provider_code=len(containers),
     )
+    if result is not None:
+        # Kept as ids so a later merge deduplicates them against the items already streamed.
+        fold_code_sessions(result, containers)
+    return result
 
 
 def _served_tier(response: Any) -> str | None:
@@ -322,6 +328,14 @@ class _ResponsesAdapter:
         response_obj = getattr(chunk, "response", None)
         if response_obj and getattr(response_obj, "usage", None):
             return _response_usage(response_obj)
+        # A stream cut after the interpreter ran but before terminal usage reports the container only on
+        # its item event, so that event is counted as it arrives.
+        if getattr(chunk, "type", None) == "response.output_item.done":
+            container = provider_code_container(getattr(chunk, "item", None))
+            if container is not None:
+                usage = GatewayUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0, provider_code_executions=1)
+                fold_code_sessions(usage, {container})
+                return usage
         return None
 
     def extract_usage(self, result: ResponsesResponse) -> CompletionUsage | None:

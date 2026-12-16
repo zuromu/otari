@@ -1781,7 +1781,7 @@ async def test_responses_counts_distinct_containers_across_rounds(
         out = await responses_tool_loop(**options)
     usage = _response_usage(out)
     assert usage is not None and provider_code_executions_of(usage) == expected
-    assert "_otari_code_sessions" not in out.usage.model_dump()
+    assert "_otari_code_containers" not in out.usage.model_dump()
 
 
 def _searched_terminal(searches: int) -> ResponseStreamEvent:

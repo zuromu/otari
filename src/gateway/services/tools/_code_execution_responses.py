@@ -23,24 +23,32 @@ if TYPE_CHECKING:
 CODE_INTERPRETER_CALL_ID_PREFIX = "otari_ci_"
 
 
-def provider_code_containers(response: Any) -> set[str]:
-    """The containers OpenAI ran code in, one session each, since its usage counts none.
+def provider_code_container(item: Any) -> str | None:
+    """The container OpenAI ran one ``code_interpreter_call`` item in, unless Otari ran it.
 
-    OpenAI bills a container per session, however many calls ran in it, so its
-    own ``code_interpreter_call`` items are counted by container.
+    OpenAI bills a container per session, however many calls ran in it, so a
+    provider item is counted by container and the gateway's own ``otari_ci_``
+    items are not counted at all.
     """
-    containers = set()
-    for item in getattr(response, "output", None) or []:
-        field = item.get if isinstance(item, dict) else partial(getattr, item)
-        container_id = field("container_id", None)
-        if (
-            field("type", None) == "code_interpreter_call"
-            and not str(field("id", None) or "").startswith(CODE_INTERPRETER_CALL_ID_PREFIX)
-            and isinstance(container_id, str)
-            and container_id
-        ):
-            containers.add(container_id)
-    return containers
+    field = item.get if isinstance(item, dict) else partial(getattr, item)
+    container_id = field("container_id", None)
+    if (
+        field("type", None) == "code_interpreter_call"
+        and not str(field("id", None) or "").startswith(CODE_INTERPRETER_CALL_ID_PREFIX)
+        and isinstance(container_id, str)
+        and container_id
+    ):
+        return container_id
+    return None
+
+
+def provider_code_containers(response: Any) -> set[str]:
+    """The containers OpenAI ran code in, one session each, since its usage counts none."""
+    return {
+        container
+        for item in getattr(response, "output", None) or []
+        if (container := provider_code_container(item)) is not None
+    }
 
 
 def _produced_image_outputs(execution: CodeExecution, files_base_url: str | None) -> list[OutputImage]:

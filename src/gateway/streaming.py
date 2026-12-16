@@ -17,6 +17,8 @@ from gateway.core.usage import (
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
     cache_write_tokens_of,
+    fold_code_sessions,
+    folded_code_containers,
     image_output_tokens_of,
     provider_code_executions_of,
     provider_web_searches_of,
@@ -157,7 +159,10 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
     # Provider extras (e.g. Ollama's timing, read by provider_latency_ms_of) ride
     # along; the update's win, as they arrive on the final chunk.
     extras = GatewayUsage.external_extras(current) | GatewayUsage.external_extras(update)
-    return GatewayUsage(
+    # A stream may report one container per event and the same container many times, so the
+    # sets are unioned rather than the counts kept.
+    containers = folded_code_containers(current) | folded_code_containers(update)
+    merged = GatewayUsage(
         **extras,
         prompt_tokens=update.prompt_tokens or current.prompt_tokens,
         completion_tokens=update.completion_tokens or current.completion_tokens,
@@ -172,11 +177,17 @@ def merge_stream_usage(current: CompletionUsage, update: CompletionUsage) -> Com
         reasoning_tokens=reasoning_tokens_of(update) or reasoning_tokens_of(current),
         image_output_tokens=image_output_tokens_of(update) or image_output_tokens_of(current),
         provider_web_searches=provider_web_searches_of(update) or provider_web_searches_of(current),
-        provider_code_executions=provider_code_executions_of(update) or provider_code_executions_of(current),
+        provider_code_executions=(
+            len(containers)
+            if containers
+            else provider_code_executions_of(update) or provider_code_executions_of(current)
+        ),
         service_tier=service_tier_of(update) or service_tier_of(current),
         # Anthropic reports the region on the stream's first usage, and not on its last.
         inference_geo=update.inference_geo or current.inference_geo,
     )
+    fold_code_sessions(merged, containers)
+    return merged
 
 
 def summed_stream_usage(first: CompletionUsage, second: CompletionUsage) -> CompletionUsage:

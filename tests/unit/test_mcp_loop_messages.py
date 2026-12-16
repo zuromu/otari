@@ -3793,7 +3793,7 @@ async def test_messages_counts_distinct_containers_across_rounds(
         usage = _MessagesAdapter().extract_usage(out)
         wire = out.model_dump()
     assert usage is not None and provider_code_executions_of(usage) == expected
-    assert "_otari_code_sessions" not in wire["usage"]
+    assert "_otari_code_containers" not in wire["usage"]
 
 
 @pytest.mark.asyncio

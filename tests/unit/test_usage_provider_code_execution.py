@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from any_llm.types.messages import MessageResponse, MessageStreamEvent
+from any_llm.types.responses import ResponseStreamEvent
 from openai.types.responses import Response
 from pydantic import TypeAdapter
 
@@ -158,6 +159,43 @@ def test_a_responses_stream_reads_the_sessions_off_its_terminal_response() -> No
 
     assert usage is not None
     assert provider_code_executions_of(usage) == 1
+
+
+def _merged_stream_usage(events: list[Any]) -> Any:
+    merged: Any = GatewayUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+    for event in events:
+        if (reported := _ResponsesAdapter().extract_stream_usage(event)) is not None:
+            merged = merge_stream_usage(merged, reported)
+    return merged
+
+
+def test_a_responses_stream_keeps_a_session_that_completed_before_terminal_usage() -> None:
+    """A stream cut after the interpreter ran never delivers the terminal response that lists the item."""
+    recorded = _fixture("openai/code_interpreter_events.json")
+    events = TypeAdapter(list[ResponseStreamEvent]).validate_python(
+        [event for event in recorded if event["type"] != "response.completed"]
+    )
+
+    assert provider_code_executions_of(_merged_stream_usage(events)) == 1
+
+
+def test_a_responses_stream_counts_each_container_once() -> None:
+    events = [
+        SimpleNamespace(type="response.output_item.done", item=_code_call("ci_1", "cntr_fixture")),
+        SimpleNamespace(type="response.output_item.done", item=_code_call("ci_2", "cntr_fixture")),
+        SimpleNamespace(type="response.output_item.done", item=_code_call("ci_3", "cntr_other")),
+    ]
+
+    assert provider_code_executions_of(_merged_stream_usage(events)) == 2
+
+
+def test_a_responses_stream_ignores_the_gateways_own_code_item() -> None:
+    event = SimpleNamespace(
+        type="response.output_item.done",
+        item=_code_call(f"{CODE_INTERPRETER_CALL_ID_PREFIX}abc", "cntr_gateway"),
+    )
+
+    assert _ResponsesAdapter().extract_stream_usage(event) is None  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
