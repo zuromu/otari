@@ -27,7 +27,8 @@ from gateway.types.tool_charges import (
     LabelCalls,
     RateKey,
     gateway_tool_pricing_key,
-    is_provider_web_search,
+    is_provider_code_execution_key,
+    is_provider_run,
 )
 
 # Published per-search prices of searches a provider runs itself, keyed by label.
@@ -36,9 +37,19 @@ from gateway.types.tool_charges import (
 # (https://docs.claude.com/en/docs/agents-and-tools/tool-use/web-search-tool), read 2026-10-17.
 # OpenAI: $10 per 1,000 calls (https://platform.openai.com/docs/pricing), as every
 # OpenAI model in the bundled models.dev catalog prices it, read 2026-11-10.
+#
+# Code a provider runs in its own container is billed by container time, which no
+# provider reports, so its list price is the least one session can cost: an
+# estimate. Anthropic: $0.05 per container hour past 1,550 free hours per
+# organization a month, with a 5-minute minimum
+# (https://platform.claude.com/docs/en/about-claude/pricing), read 2026-12-16.
+# OpenAI: $0.03 per 20-minute session of a 1 GB container, billed by the minute
+# with a 5-minute minimum (https://developers.openai.com/api/docs/pricing), read 2026-12-16.
 PROVIDER_TOOL_LIST_PRICES: Mapping[str, Decimal] = {
     "anthropic:web_search": Decimal("0.01"),
     "openai:web_search": Decimal("0.01"),
+    "anthropic:code_execution": Decimal("0.05") * 5 / 60,
+    "openai:code_execution": Decimal("0.03") * 5 / 20,
 }
 
 # Gemini 2.5 and earlier bill Google Search grounding per grounded prompt, however
@@ -128,8 +139,8 @@ class ToolCharges(NamedTuple):
     the part of ``total`` the deployment's account ran, which its organization
     is charged for whoever paid for the model call, and ``deployment_paid_tools``
     splits it per gateway-run tool, keyed by the tool's pricing name, as calls
-    and cost. Searches a model's provider ran are in the total but not the split:
-    they are part of the model call.
+    and cost. Searches and code a model's provider ran are in the total but not
+    the split: they are part of the model call.
     """
 
     total: Decimal
@@ -191,8 +202,9 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
     ``rate_priced`` is true when every call on the line was priced at one rate,
     none at a reported cost, so ``unit_rate`` is what each call cost rather than
     an average. A search line's ``per`` says whether the provider bills each
-    ``search`` or once per ``request``. Both are for display; neither changes an
-    amount.
+    ``search`` or once per ``request``; a line of code a model's provider ran is
+    per ``session`` and an ``estimate``, since no provider reports the container
+    time it bills. All are for display; none changes an amount.
     """
     # Keyed by tool, label and whose account ran the calls, so two records of one
     # label with different rate keys still settle as one line, and a line says
@@ -219,7 +231,7 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
         one_rate[line] = entry_rate if one_rate.get(line, entry_rate) == entry_rate else None
         if entry.per_request:
             per_request.add(line)
-        if _deployment_paid(entry) and not is_provider_web_search(entry.label, entry.rate_keys):
+        if _deployment_paid(entry) and not is_provider_run(entry.label, entry.rate_keys):
             tool_key = gateway_tool_pricing_key(entry.tool)
             tool_calls, tool_cost = paid_tools.get(tool_key, (0, Decimal(0)))
             paid_tools[tool_key] = (tool_calls + entry.calls, tool_cost + cost)
@@ -250,6 +262,9 @@ def charge_tool_calls(calls: Sequence[LabelCalls], rates: Mapping[ToolRateLookup
         }
         if tool == PROVIDER_WEB_SEARCH_TOOL:
             charge_line["per"] = "request" if key in per_request else "search"
+        elif is_provider_code_execution_key(label):
+            charge_line["per"] = "session"
+            charge_line["estimate"] = True
         if rules.get(key):
             charge_line["rules"] = [dict(rule) for rule in rules[key]]
         lines.append(charge_line)
