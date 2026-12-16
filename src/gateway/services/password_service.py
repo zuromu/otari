@@ -29,6 +29,8 @@ import hashlib
 
 import bcrypt
 
+from gateway.core.lock_tracking import LockHeldError, is_lock_held
+
 # The cost passlib defaults to, so a hash written here and a hash written by the
 # platform are indistinguishable rather than merely compatible.
 _BCRYPT_ROUNDS = 12
@@ -91,18 +93,32 @@ def verify_absent_password(password: str) -> bool:
     return verify_password(password, _absent_password_hash)
 
 
+def _refuse_under_a_lock() -> None:
+    """Raise where this task's transaction already holds a database lock.
+
+    Raises:
+        LockHeldError: a lock is held, so the derivation would hold it for its own duration.
+    """
+    if is_lock_held():
+        msg = "a key derivation was asked for while this transaction held a database lock"
+        raise LockHeldError(msg)
+
+
 async def hash_password_async(password: str) -> str:
     """``hash_password``, off the event loop."""
+    _refuse_under_a_lock()
     return await asyncio.to_thread(hash_password, password)
 
 
 async def verify_password_async(password: str, hashed_password: str) -> bool:
     """``verify_password``, off the event loop."""
+    _refuse_under_a_lock()
     return await asyncio.to_thread(verify_password, password, hashed_password)
 
 
 async def verify_absent_password_async(password: str) -> bool:
     """``verify_absent_password``, off the event loop."""
+    _refuse_under_a_lock()
     return await asyncio.to_thread(verify_absent_password, password)
 
 
