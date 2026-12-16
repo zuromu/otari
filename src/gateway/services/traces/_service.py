@@ -683,7 +683,7 @@ class TraceService:
         )
 
     async def _charge_lines(self, stored: TraceDetail) -> Mapping[str, tuple[SearchChargeLine, ...]]:
-        """The web search lines settled on the usage row of each model request the gateway recorded."""
+        """The web search and provider code lines settled on the usage row of each model request it recorded."""
         attempts = [span.span_id for span in stored.spans if span.kind == "llm" and span.origin == "gateway"]
         if self._charges is None or not attempts:
             return {}

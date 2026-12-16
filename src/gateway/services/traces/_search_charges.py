@@ -48,9 +48,9 @@ def _charge(lines: Sequence[SearchChargeLine], label_key: str) -> SearchCharge |
 def search_charges(
     spans: Sequence[SpanRecord], lines: Mapping[str, tuple[SearchChargeLine, ...]]
 ) -> tuple[dict[str, SearchCharge], dict[str, tuple[SearchChargeLine, ...]]]:
-    """Each search node's charge, and each model request's charged search lines, by span id.
+    """Each search node's charge, and each model request's charged search and provider code lines, by span id.
 
-    ``lines`` holds the web search lines of each settled usage row, by the id of
+    ``lines`` holds the web search and provider code lines of each settled usage row, by the id of
     the model request span that row recorded.
     """
     attempts = {span.span_id: span for span in spans if span.kind == "llm" and span.origin == "gateway"}

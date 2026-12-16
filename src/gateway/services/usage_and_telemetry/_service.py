@@ -317,7 +317,7 @@ class UsageService:
     async def search_lines(
         self, workspace_id: uuid.UUID, attempt_ids: Collection[str]
     ) -> dict[str, tuple[SearchChargeLine, ...]]:
-        """The web search lines settled on each of these rows in ``workspace_id``, by row id, for its trace."""
+        """The web search and provider code lines settled on these rows in ``workspace_id``, by row id."""
         async with self._uow:
             breakdowns = await self._usage_logs.pricing_breakdowns(workspace_id, attempt_ids)
         return {row_id: lines for row_id, breakdown in breakdowns.items() if (lines := search_charge_lines(breakdown))}
