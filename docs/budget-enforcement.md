@@ -50,9 +50,11 @@ The hold is what the provider can bill the request at most:
   `tool_choice`, and a response schema (`response_format`, Responses' `text`,
   Messages' `output_format` or `output_config`). An image sent inline as base64
   counts as 6,000 characters (about 1,500 tokens) however long its encoding,
-  since providers bill an image by its size in pixels rather than its bytes. An
-  audio clip counts at its encoded length, because providers bill it by its
-  duration rather than by a per-clip cost, and so does a file such as a PDF.
+  since providers bill an image by its size in pixels rather than its bytes. A
+  PDF sent inline counts 20,000 characters (about 5,000 tokens) per page, since
+  providers bill it by its pages, and a PDF whose page count cannot be read
+  keeps its encoded length. An audio clip counts at its encoded length, because
+  providers bill it by its duration rather than by a per-clip cost.
 - **Output:** the request's output token limit (`max_tokens` or
   `max_completion_tokens` on Chat Completions, `max_output_tokens` on Responses,
   `max_tokens` on Messages), capped at the model's own output limit. A request

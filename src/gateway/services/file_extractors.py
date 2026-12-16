@@ -970,6 +970,28 @@ def _append_text_with_byte_limit(parts: list[str], value: str, remaining: int) -
     return 0, True
 
 
+def pdf_page_count(data: bytes) -> int | None:
+    """How many pages a PDF has, or None when pypdfium2 is missing or cannot read it.
+
+    Reads only the page tree, so it is cheap enough to size a budget hold.
+    """
+    try:
+        import pypdfium2 as pdfium
+    except ImportError:
+        return None
+
+    try:
+        with _PDFIUM_LOCK:
+            pdf = pdfium.PdfDocument(data)
+            try:
+                return len(pdf)
+            finally:
+                pdf.close()
+    except Exception:
+        # A malformed or encrypted PDF is not a page count the caller can trust.
+        return None
+
+
 def extract_bounded_pdf_text_sync(
     data: bytes,
     *,

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
+import io
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Literal, cast
@@ -1842,6 +1844,63 @@ _INLINE_FILE_PARTS = [
 ]
 
 
+def _pdf_bytes(pages: int) -> bytes:
+    """A real PDF of *pages* blank pages."""
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument.new()
+    for _ in range(pages):
+        pdf.new_page(200, 200)
+    buffer = io.BytesIO()
+    pdf.save(buffer)
+    return buffer.getvalue()
+
+
+_PDF_PAGES = 2
+_PDF_BYTES = _pdf_bytes(_PDF_PAGES)
+_PDF_BASE64 = base64.b64encode(_PDF_BYTES).decode()
+
+# The same inline PDF in each dialect: Messages, Chat Completions, Responses.
+_INLINE_PDF_PARTS = [
+    {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": _PDF_BASE64}},
+    {"type": "file", "file": {"file_data": f"data:application/pdf;base64,{_PDF_BASE64}"}},
+    {"type": "input_file", "file_data": f"data:application/pdf;base64,{_PDF_BASE64}"},
+]
+
+
+@pytest.mark.parametrize("part", _INLINE_PDF_PARTS)
+def test_prompt_chars_counts_an_inline_pdf_by_its_pages(part: dict[str, Any]) -> None:
+    """A PDF bills by its pages, so its hold is not its base64 length in tokens."""
+    messages = [{"role": "user", "content": [part]}]
+
+    counted = prompt_chars(messages)
+
+    assert _PDF_PAGES * 20_000 <= counted < _PDF_PAGES * 20_000 + 1_000
+
+
+def test_prompt_chars_holds_a_large_inline_pdf_by_its_pages() -> None:
+    """A scanned PDF is large in bytes and few in pages, so its base64 length must not decide the hold."""
+    scanned = _PDF_BYTES + b"\n%" + b"x" * 1_000_000
+    part = {
+        "type": "document",
+        "source": {"type": "base64", "media_type": "application/pdf", "data": base64.b64encode(scanned).decode()},
+    }
+    messages = [{"role": "user", "content": [part]}]
+
+    counted = prompt_chars(messages)
+
+    assert counted < len(str(messages)) // 10
+    assert _PDF_PAGES * 20_000 <= counted < _PDF_PAGES * 20_000 + 1_000
+
+
+def test_prompt_chars_keeps_an_unreadable_pdf_at_its_length() -> None:
+    """A page count it cannot read would under-hold the request, so the encoded length stays."""
+    part = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": _BASE64}}
+    messages = [{"role": "user", "content": [part]}]
+
+    assert prompt_chars(messages) == len(str(messages))
+
+
 def test_prompt_chars_of_a_text_only_payload_is_its_serialized_length() -> None:
     """Admission charges text exactly what it charged before the allowance existed."""
     payloads: list[Any] = [
@@ -2005,8 +2064,10 @@ def test_prompt_chars_does_not_recurse_into_a_deeply_nested_payload() -> None:
     assert prompt_chars(text_only) == len(str(text_only))
 
 
-@pytest.mark.parametrize("part", _INLINE_FILE_PARTS)
-def test_prompt_chars_counts_inline_files_at_their_length(part: dict[str, Any]) -> None:
+def test_prompt_chars_counts_text_shaped_like_a_file_at_its_length() -> None:
+    """Only a real inline PDF takes the page allowance; text that looks encoded keeps its length."""
+    part = {"type": "text", "text": f"data:text/plain;base64,{_BASE64}"}
+
     assert prompt_chars([part]) == len(str([part]))
 
 

@@ -4,6 +4,7 @@ its own format module, so tests monkeypatch them there.
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -13,6 +14,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar, cast
 
 from gateway.log_config import logger
+from gateway.services.file_extractors import pdf_page_count
 
 if TYPE_CHECKING:
     from gateway.services.tools import ToolUseBudget
@@ -341,13 +343,39 @@ def spent_tools_note(spent: frozenset[str]) -> str:
 # request counts it at that length.
 _INLINE_MEDIA_CHARS = 6_000
 
-_ESTIMATE_MEDIA_KINDS = ("image",)
+# A PDF bills by its pages: at most about 3,000 text tokens plus 1,568 image tokens for an
+# Anthropic page, so 5,000 tokens a page is a ceiling, not an average.
+_PDF_PAGE_CHARS = 20_000
+
+_ESTIMATE_MEDIA_KINDS = ("image", "document")
 _ROUND_MEDIA_KINDS = ("image", "audio")
 
 
+def _pdf_payload(part: dict[str, Any]) -> str | None:
+    """The base64 body of an inline PDF, in each dialect: Messages, Chat Completions, Responses."""
+    kind = part.get("type")
+    media_type: Any = None
+    payload: Any = None
+    if kind == "document":
+        source = part.get("source")
+        if isinstance(source, dict) and source.get("type") == "base64":
+            media_type, payload = source.get("media_type"), source.get("data")
+    else:
+        url = part.get("file_data") if kind == "input_file" else None
+        if kind == "file" and isinstance(part.get("file"), dict):
+            url = part["file"].get("file_data")
+        if isinstance(url, str):
+            header, delimiter, payload = url.partition(",")
+            if delimiter:
+                media_type = header.removeprefix("data:").split(";")[0]
+    if isinstance(media_type, str) and media_type.startswith("application/pdf"):
+        return payload if isinstance(payload, str) and payload else None
+    return None
+
+
 def _inline_media_kind(part: dict[str, Any]) -> str | None:
-    """A PDF bills by pages, so it is not inline media; a base64 source with a non-image media type
-    keeps its encoded length.
+    """A base64 source with a non-image media type keeps its encoded length; a PDF is its own kind
+    because its allowance follows its page count.
     """
     kind = part.get("type")
     if not isinstance(kind, str):
@@ -367,7 +395,29 @@ def _inline_media_kind(part: dict[str, Any]) -> str | None:
         if isinstance(url, dict):
             url = url.get("url")
         return "image" if isinstance(url, str) and url.startswith("data:image/") else None
-    return None
+    return "document" if _pdf_payload(part) is not None else None
+
+
+def _pdf_allowance(part: dict[str, Any]) -> int | None:
+    """A page count it cannot read would under-hold, so such a PDF keeps its encoded length."""
+    payload = _pdf_payload(part)
+    if payload is None:
+        return None
+    try:
+        data = base64.b64decode(payload)
+    except ValueError:
+        return None
+    pages = pdf_page_count(data)
+    return None if pages is None else pages * _PDF_PAGE_CHARS
+
+
+def _inline_media_allowance(part: dict[str, Any], kinds: tuple[str, ...]) -> int | None:
+    kind = _inline_media_kind(part)
+    if kind not in kinds:
+        return None
+    if kind == "document":
+        return _pdf_allowance(part)
+    return _INLINE_MEDIA_CHARS
 
 
 def _request_chars(kwargs: dict[str, Any], transcript_key: str) -> int:
@@ -378,7 +428,7 @@ def _request_chars(kwargs: dict[str, Any], transcript_key: str) -> int:
     stripped, media = _without_transcript_media(transcript, kinds=_ROUND_MEDIA_KINDS)
     if not media:
         return len(str(kwargs))
-    return len(str({**kwargs, transcript_key: stripped})) + media * _INLINE_MEDIA_CHARS
+    return len(str({**kwargs, transcript_key: stripped})) + media
 
 
 def _data_url_header(url: Any) -> Any:
@@ -399,6 +449,14 @@ def _without_media_payload(part: dict[str, Any]) -> dict[str, Any]:
             kept["input_audio"] = {**audio, "data": None}
     elif part.get("type") == "image":
         kept["source"] = {**part["source"], "data": None}
+    elif part.get("type") == "document":
+        kept["source"] = {**part["source"], "data": None}
+    elif part.get("type") == "file":
+        file = part.get("file")
+        if isinstance(file, dict):
+            kept["file"] = {**file, "file_data": _data_url_header(file.get("file_data"))}
+    elif part.get("type") == "input_file":
+        kept["file_data"] = _data_url_header(part.get("file_data"))
     else:
         # Chat Completions nests the URL in an object; Responses gives it as a string.
         url = part.get("image_url")
@@ -417,9 +475,10 @@ def _without_media_parts(parts: Any, *, kinds: tuple[str, ...], in_tool_result: 
     count = 0
     for part in parts:
         if isinstance(part, dict):
-            if _inline_media_kind(part) in kinds:
+            allowance = _inline_media_allowance(part, kinds)
+            if allowance is not None:
                 part = _without_media_payload(part)
-                count += 1
+                count += allowance
             elif not in_tool_result and part.get("type") == "tool_result":
                 inner, found = _without_media_parts(part.get("content"), kinds=kinds, in_tool_result=True)
                 if found:
@@ -461,10 +520,10 @@ def prompt_chars(value: Any) -> int:
     """Audio counts at its length: it bills by duration, which its encoded size follows, so a flat
     allowance would hold far less than it costs.
     """
-    stripped, images = _without_transcript_media(value, kinds=_ESTIMATE_MEDIA_KINDS)
-    if not images:
+    stripped, media = _without_transcript_media(value, kinds=_ESTIMATE_MEDIA_KINDS)
+    if not media:
         return len(str(value))
-    return len(str(stripped)) + images * _INLINE_MEDIA_CHARS
+    return len(str(stripped)) + media
 
 
 async def _round_fits(
