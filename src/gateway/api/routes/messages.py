@@ -726,6 +726,9 @@ class _MessagesAdapter:
     def format_chunk(self, chunk: MessageStreamEvent) -> str:
         return f"event: {chunk.type}\ndata: {chunk.model_dump_json(exclude_none=True)}\n\n"
 
+    def stream_code_containers(self, chunk: MessageStreamEvent) -> set[str]:
+        return set()
+
     def extract_stream_usage(self, chunk: MessageStreamEvent) -> CompletionUsage | None:
         return _messages_stream_usage(chunk)
 

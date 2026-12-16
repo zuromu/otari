@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from any_llm.types.messages import MessageResponse, MessageStreamEvent
-from openai.types.responses import Response
+from openai.types.responses import Response, ResponseOutputItemDoneEvent
 from pydantic import TypeAdapter
 
 from gateway.api.routes._pipeline import ToolContext
@@ -158,6 +158,30 @@ def test_a_responses_stream_reads_the_sessions_off_its_terminal_response() -> No
 
     assert usage is not None
     assert provider_code_executions_of(usage) == 1
+
+
+def test_a_responses_stream_reads_a_session_off_a_completed_code_item() -> None:
+    """A stream cut before its terminal response still ran the container the completed item names."""
+    recorded = _fixture("openai/code_interpreter_events.json")
+    done = ResponseOutputItemDoneEvent.model_validate(
+        next(event for event in recorded if event["type"] == "response.output_item.done")
+    )
+
+    assert _ResponsesAdapter().stream_code_containers(done) == {"discard-this-fixture"}
+
+
+def test_a_responses_stream_does_not_count_the_gateways_own_sandbox_item() -> None:
+    """The gateway's sandbox names its container on the item it renders for the code it ran itself."""
+    item = {
+        "type": "code_interpreter_call",
+        "id": f"{CODE_INTERPRETER_CALL_ID_PREFIX}abc",
+        "container_id": "otari_cntr_0123",
+        "status": "completed",
+    }
+
+    done = SimpleNamespace(type="response.output_item.done", item=item)
+
+    assert _ResponsesAdapter().stream_code_containers(done) == set()
 
 
 @pytest.mark.parametrize(

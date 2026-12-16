@@ -172,6 +172,18 @@ def provider_code_executions_of(usage: CompletionUsage) -> int:
     return usage.provider_code_executions if isinstance(usage, GatewayUsage) else 0
 
 
+def with_provider_code_executions(usage: CompletionUsage, sessions: int) -> CompletionUsage:
+    """Carry the container sessions a stream ran onto its settled usage, keeping the tokens it has.
+
+    A stream cut before its terminal usage reports none, but a completed code item still names the
+    container the provider ran, so the count is raised to what the stream showed and never lowered.
+    """
+    if sessions <= 0:
+        return usage
+    base = usage if isinstance(usage, GatewayUsage) else GatewayUsage.from_completion_usage(usage)
+    return base.model_copy(update={"provider_code_executions": max(base.provider_code_executions, sessions)})
+
+
 def service_tier_of(usage: CompletionUsage) -> str | None:
     return usage.service_tier if isinstance(usage, GatewayUsage) else None
 

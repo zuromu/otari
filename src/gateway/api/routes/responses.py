@@ -99,6 +99,7 @@ from gateway.services.tools import (
     WEB_SEARCH_HEADER,
     Dialect,
     ToolUseBudget,
+    code_containers_in,
     provider_code_containers,
     provider_web_searches,
 )
@@ -317,6 +318,14 @@ class _ResponsesAdapter:
                 _with_cache_writes(event["response"])
             data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
         return f"event: {chunk.type}\ndata: {data}\n\n"
+
+    def stream_code_containers(self, chunk: ResponseStreamEvent) -> set[str]:
+        # A stream cut before its terminal response still sent the completed item, which names the
+        # container the provider already ran the code in.
+        if chunk.type != "response.output_item.done":
+            return set()
+        item = getattr(chunk, "item", None)
+        return code_containers_in([item]) if item is not None else set()
 
     def extract_stream_usage(self, chunk: ResponseStreamEvent) -> CompletionUsage | None:
         response_obj = getattr(chunk, "response", None)

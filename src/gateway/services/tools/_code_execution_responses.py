@@ -13,7 +13,7 @@ from gateway.services.tools._code_execution_declarations import native_code_exec
 from gateway.services.tools._native import Dialect, Refusal
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from gateway.services._tool_loop import ToolBackend
     from gateway.services.tools._native import NativeCall
@@ -29,8 +29,17 @@ def provider_code_containers(response: Any) -> set[str]:
     OpenAI bills a container per session, however many calls ran in it, so its
     own ``code_interpreter_call`` items are counted by container.
     """
+    return code_containers_in(getattr(response, "output", None) or [])
+
+
+def code_containers_in(items: Iterable[Any]) -> set[str]:
+    """The containers these items ran code in, leaving out the gateway's own sandbox.
+
+    A gateway tool loop reports the sandbox Otari ran the code in under the same
+    ``container`` field, told apart by the reserved ``otari_ci_`` id prefix.
+    """
     containers = set()
-    for item in getattr(response, "output", None) or []:
+    for item in items:
         field = item.get if isinstance(item, dict) else partial(getattr, item)
         container_id = field("container_id", None)
         if (

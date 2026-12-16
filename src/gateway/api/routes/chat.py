@@ -311,6 +311,9 @@ class _ChatAdapter:
             return ""
         return f"data: {json.dumps(_without_nulls(chunk), separators=(',', ':'))}\n\n"
 
+    def stream_code_containers(self, chunk: ChatCompletionChunk) -> set[str]:
+        return set()
+
     def extract_stream_usage(self, chunk: ChatCompletionChunk) -> CompletionUsage | None:
         if not chunk.usage:
             return None

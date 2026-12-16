@@ -110,6 +110,7 @@ from gateway.core.metered_pricing import (
 )
 from gateway.core.unit_of_work import UnitOfWork
 from gateway.core.usage import (
+    GatewayUsage,
     cache_read_tokens_of,
     cache_tokens_in_prompt_of,
     cache_write_1h_tokens_of,
@@ -120,6 +121,7 @@ from gateway.core.usage import (
     provider_web_searches_of,
     reasoning_tokens_of,
     service_tier_of,
+    with_provider_code_executions,
 )
 from gateway.exceptions import TenancyError
 from gateway.exceptions.guardrails_exceptions import AnswerRefused
@@ -1071,6 +1073,8 @@ def build_streaming_response(
     # The generator hands only a completed stream's usage to a callback, so usage reported before
     # the stream ended is kept here.
     reported_usage: CompletionUsage | None = None
+    # Container sessions the stream's completed items named, kept even when no terminal usage does.
+    stream_code_containers: set[str] = set()
     streamed_tier: str | None = None
     streamed_chars = 0
     usage_is_final = False
@@ -1085,11 +1089,18 @@ def build_streaming_response(
         nonlocal reported_usage, streamed_chars, streamed_tier, usage_is_final
         streamed_chars += _streamed_text_chars(chunk)
         streamed_tier = service_tier_on(chunk) or streamed_tier
+        stream_code_containers.update(adapter.stream_code_containers(chunk))
         chunk_usage = adapter.extract_stream_usage(chunk)
         if chunk_usage:
             reported_usage = chunk_usage if reported_usage is None else merge_stream_usage(reported_usage, chunk_usage)
             usage_is_final = usage_is_final or _is_final_usage(chunk)
         return chunk_usage
+
+    def _carrying_code_sessions(usage: CompletionUsage | None) -> CompletionUsage | None:
+        if not stream_code_containers:
+            return usage
+        base = usage if usage is not None else GatewayUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+        return with_provider_code_executions(base, len(stream_code_containers))
 
     async def _on_complete(usage_data: CompletionUsage) -> SettledCost | None:
         if automatic_observation is not None:
@@ -1331,6 +1342,8 @@ def build_streaming_response(
         if isinstance(exc, AnswerRefused) and exc.usage is not None:
             # The provider answered in full and a guardrail refused it; the answer is owed.
             billed_usage = exc.usage
+        # The container a completed item ran in is billed whether or not terminal usage arrived.
+        billed_usage = _carrying_code_sessions(billed_usage)
         if rate_limit_grant is not None:
             await rate_limit_grant.settle(_settled_tokens(billed_usage))
         failure = UpstreamFailure(exc)
@@ -1418,6 +1431,8 @@ def build_streaming_response(
             ),
             may_owe_unstreamed=held is not None,
         )
+        if row is not None:
+            row = replace(row, usage=_carrying_code_sessions(row.usage))
         at_least = held if row is not None and row.at_hold else None
         abandoned_tokens = max(
             _settled_tokens(row.usage if row else None), at_least.estimated_tokens() if at_least is not None else 0

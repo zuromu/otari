@@ -42,6 +42,7 @@ from any_llm.types.completion import (
     CompletionUsage,
 )
 from fastapi import HTTPException, Response
+from openai.types.responses import ResponseCodeInterpreterToolCall, ResponseOutputItemDoneEvent
 from sqlalchemy import exc as sqlalchemy_exc
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -69,7 +70,7 @@ from gateway.api.routes._pipeline import (
 )
 from gateway.core.config import GatewayConfig
 from gateway.core.unit_of_work import UnitOfWork
-from gateway.core.usage import GatewayUsage, cache_read_tokens_of
+from gateway.core.usage import GatewayUsage, cache_read_tokens_of, provider_code_executions_of
 from gateway.exceptions import TenancyValidationError
 from gateway.exceptions.guardrails_exceptions import AnswerRefused
 from gateway.exceptions.tools_exceptions import (
@@ -1343,22 +1344,29 @@ async def test_abandoned_stream_before_usage_writes_an_incomplete_estimated_row(
 
 async def _cut_stream(
     monkeypatch: pytest.MonkeyPatch,
-    chunks: list[ChatCompletionChunk],
+    chunks: list[Any],
     exc: BaseException,
     *,
     policy: str = "estimate",
     prompt_chars: int | None = 40,
+    adapter: Any = chat._ADAPTER,
 ) -> _Settlement:
     settlement = _Settlement()
     settlement.install(monkeypatch)
 
-    async def stream() -> AsyncIterator[ChatCompletionChunk]:
+    async def stream() -> AsyncIterator[Any]:
         for chunk in chunks:
             yield chunk
         raise exc
 
     await _drain(
-        _build(stream(), GatewayConfig(stream_missing_usage_policy=policy), prompt_chars=prompt_chars, request_id="r1")
+        _build(
+            stream(),
+            GatewayConfig(stream_missing_usage_policy=policy),
+            prompt_chars=prompt_chars,
+            request_id="r1",
+            adapter=adapter,
+        )
     )
     return settlement
 
@@ -1442,6 +1450,38 @@ async def test_a_provider_cut_after_the_final_usage_report_bills_what_the_provid
     assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (120, 500, 620)
     assert not logged.get("incomplete")
     assert logged["stream_cut_by"] == "provider"
+
+
+def _code_interpreter_done(container_id: str = "cntr_1", item_id: str = "ci_1") -> ResponseOutputItemDoneEvent:
+    return ResponseOutputItemDoneEvent(
+        type="response.output_item.done",
+        item=ResponseCodeInterpreterToolCall(
+            id=item_id,
+            code="print(1)",
+            container_id=container_id,
+            outputs=None,
+            status="completed",
+            type="code_interpreter_call",
+        ),
+        output_index=0,
+        sequence_number=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_provider_cut_after_code_execution_bills_the_container_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stream stops before terminal usage, but the completed item's container already ran."""
+    settlement = await _cut_stream(
+        monkeypatch,
+        [_code_interpreter_done()],
+        streaming.IncompleteStreamError(1),
+        adapter=responses._ADAPTER,
+    )
+
+    (logged,) = settlement.logged
+    assert provider_code_executions_of(logged["usage_override"]) == 1
 
 
 def test_usage_is_final_on_the_event_that_ends_it_and_not_on_the_one_that_starts_it() -> None:
