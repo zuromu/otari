@@ -2,6 +2,8 @@
 the other direction would cycle.
 """
 
+from gateway.core.email_domains import normalized_domain
+
 _ENCODED_WORD = "=?"
 _NOT_IN_A_PLAIN_ADDRESS = frozenset(' "(),:;<>[\\]')
 
@@ -23,7 +25,9 @@ def normalized_address(value: str) -> str | None:
     # An empty label ("example.com.", "a..b") is refused because a mail server will not take one.
     if "" in domain.split("."):
         return None
-    return candidate
+    # The domain is punycoded as email_domain() does it, so the form stored at
+    # signup is the form a later sign-in and a domain claim are compared with.
+    return f"{local}@{normalized_domain(domain)}"
 
 
 # "İ" (U+0130) lower-cases to two codepoints, so the length is checked after normalization.
